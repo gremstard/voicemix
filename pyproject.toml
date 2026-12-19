@@ -9,7 +9,7 @@ description = "Train, blend and speak with custom RVC voices, powered by Applio"
 readme = "README.md"
 requires-python = ">=3.10"
 # torch, librosa, edge-tts etc. come from the Applio environment voicemix is installed into.
-dependencies = ["click>=8"]
+dependencies = ["click>=8", "kokoro-onnx==0.6.1"]
 
 [project.scripts]
 voicemix = "voicemix.cli:main"

@@ -9,6 +9,7 @@ voicemix combine alice bob                          # blend voices -> new voice 
 voicemix convert alice+bob "Hello there." out.mp3   # text to speech in any voice
 voicemix generate recordings/                       # make a voice per file, then every combination
 voicemix voices                                     # what's ready to use
+voicemix synth narrator am_puck:0.5,am_onyx:0.5     # make a voice with no recordings at all
 ```
 
 ## Install
@@ -51,12 +52,19 @@ Blends the voices' models into a new voice, named `VOICE1+VOICE2` unless you pas
 
 ### `voicemix convert VOICE "text" OUTPUT`
 Writes speech to `OUTPUT` (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`).
-A base voice reads the text first, then your model re-voices it. voicemix picks a male or female base voice and the pitch shift automatically from the voice's measured pitch.
+A base voice reads the text first, then your model re-voices it. The base voice sets the rhythm and intonation, and your model sets the sound of the voice.
+By default the base is **Kokoro**, a free, natural-sounding TTS that runs locally. voicemix inserts real pauses at commas and sentence ends, which is most of what makes raw TTS sound rushed. Voices made with `synth` use their own Kokoro voices as the base. Other voices get a male or female base voice chosen from their measured pitch. The pitch shift is automatic in every case.
 - `--file` / `-f`: TEXT is a path to a `.txt` file.
 - `--pitch N`: override the semitone shift.
-- `--base-voice NAME`: choose the base voice (`voicemix base-voices en-GB` lists them).
+- `--engine kokoro|edge|system`: Kokoro (default, local), Microsoft Edge TTS (online), or the OS's built-in voice.
+- `--base-voice NAME`: choose the base voice (`voicemix base-voices`, or `--engine edge` for Edge voices). Kokoro voices can be mixed: `am_puck:0.6,am_onyx:0.4`.
 - `--rate N`: speaking speed, -100 to 100.
-- `--offline`: use the computer's built-in voice instead of Microsoft Edge TTS (which needs internet).
+
+### `voicemix synth NAME KOKORO_VOICE`
+Makes a voice **without any recordings**. A Kokoro voice, or a mix like `am_puck:0.5,am_onyx:0.5`, reads a public-domain book aloud (Alice in Wonderland by default, or `--text sherlock` or your own `.txt`). voicemix then trains on that audio.
+Kokoro's voices are synthetic and Apache-2.0 licensed, so the results don't imitate a real person. Combine synth voices with `combine` to get original voices.
+- `--minutes 15` of generated audio, `--epochs 100`. Clean synthetic audio needs less than real recordings.
+- Listen first: `voicemix base-voices` lists them (a = US, b = UK; f = female, m = male).
 
 ### `voicemix generate FOLDER`
 Makes a voice from every audio file in the folder, named after the file (`Old Man.mp3` becomes `Old-Man`). A sub-folder counts as one voice made from all its files. After that it creates **every combination** of 2 or more voices.
@@ -74,6 +82,7 @@ Lists ready voices with their type, training progress and pitch. `--all` also sh
 Install voicemix there, then copy the voice folders from `voicemix/applio/logs/` across. Each voice needs only its `voicemix.json`, `.index` and `NAME*.pth` files. `G_*.pth`/`D_*.pth` are only needed to continue training.
 
 ## Notes
+- Kokoro's model (~350 MB) downloads on first use.
 - Every voice is trained at 40 kHz with the HiFi-GAN vocoder, so any voices made with voicemix can be blended.
 - Applio is pinned to a tested version in the installers (`APPLIO_COMMIT`).
 - Settings: `VOICEMIX_HOME` sets the install location. `VOICEMIX_APPLIO` points voicemix at an existing Applio folder.

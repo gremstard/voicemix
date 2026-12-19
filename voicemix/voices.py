@@ -107,6 +107,7 @@ def status(name: str) -> dict:
 def remove_voice(name: str):
     shutil.rmtree(voice_dir(name), ignore_errors=True)
     shutil.rmtree(datasets_dir() / name, ignore_errors=True)
+    shutil.rmtree(datasets_dir().parent / "synth" / name, ignore_errors=True)
 
 
 def _weights(ckpt):
@@ -168,5 +169,14 @@ def blend(new_name: str, parts: dict) -> Path:
 
     f0s = {n: read_meta(n).get("median_f0") for n in parts}
     f0 = sum(f0s[n] * w for n, w in parts.items()) if all(f0s.values()) else None
-    write_meta(new_name, type="blend", parents=parts, median_f0=f0)
+    # Blends of Kokoro-made voices read best with the matching blend of Kokoro voices
+    kmix = {}
+    for n, w in parts.items():
+        km = read_meta(n).get("kokoro")
+        if not km:
+            kmix = None
+            break
+        for kv, kw in km.items():
+            kmix[kv] = kmix.get(kv, 0) + kw * w
+    write_meta(new_name, type="blend", parents=parts, median_f0=f0, kokoro=kmix or None)
     return dest

@@ -11,6 +11,7 @@ import click
 from . import __version__
 from .applio import SAMPLE_RATE, VOCODER, applio_dir, check_installed, datasets_dir, device_name, gpu_arg, run_core
 from .audio import AUDIO_EXTS, BASE_HIGH, BASE_LOW, duration, edge_tts, export, median_f0, offline_tts, semitones, to_wav
+from . import kokoro
 from .voices import (
     all_voices,
     blend,
@@ -143,13 +144,18 @@ def combine(voices, name, weights):
 @click.argument("text")
 @click.argument("output", type=click.Path(dir_okay=False))
 @click.option("--file", "-f", "from_file", is_flag=True, help="Treat TEXT as a path to a .txt file.")
+@click.option("--engine", "-e", type=click.Choice(["kokoro", "edge", "system"]), default="kokoro", show_default=True,
+              help="Base TTS: kokoro (local, natural), edge (Microsoft, online), system (OS voice).")
+@click.option("--base-voice", "-b", help="Base voice that reads the text first (see `voicemix base-voices`). "
+                                         "Kokoro voices can be mixed: af_bella:0.6,af_sky:0.4")
 @click.option("--pitch", "-p", type=int, help="Semitone shift. Default: automatic from the voice's pitch.")
-@click.option("--base-voice", "-b", help="Edge TTS voice that reads the text first (see `voicemix base-voices`).")
 @click.option("--rate", "-r", default=0, help="Speaking speed, -100..100.")
 @click.option("--index-rate", default=0.3, show_default=True, help="0-1, how strongly to use the voice's index.")
-@click.option("--offline", is_flag=True, help="Use your computer's built-in voice instead of Edge TTS (no internet).")
-def convert(voice, text, output, from_file, pitch, base_voice, rate, index_rate, offline):
+@click.option("--offline", is_flag=True, hidden=True, help="Same as --engine system.")
+def convert(voice, text, output, from_file, engine, base_voice, pitch, rate, index_rate, offline):
     """Speak TEXT in VOICE and save it to OUTPUT (.mp3, .wav, .flac, .ogg, .m4a)."""
+    if offline:
+        engine = "system"
     st = status(voice)
     if not st["pth"]:
         raise click.ClickException(f"Voice '{voice}' isn't ready. See `voicemix voices`.")
@@ -160,21 +166,28 @@ def convert(voice, text, output, from_file, pitch, base_voice, rate, index_rate,
     if not text.strip():
         raise click.UsageError("no text to speak")
     target_f0 = read_meta(voice).get("median_f0")
+    high = (target_f0 or 0) > 165
     out = Path(output).expanduser().resolve()
 
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         base_wav = tmp / "base.wav"
-        if offline:
+        if engine == "system":
+            base_voice = "system voice"
             offline_tts(text, base_wav, tmp)
+        elif engine == "kokoro":
+            own = read_meta(voice).get("kokoro")
+            base_voice = base_voice or (kokoro.mix_spec(own) if own else None) or (
+                kokoro.DEFAULT_HIGH if high else kokoro.DEFAULT_LOW)
+            kokoro.speak(text, base_voice, base_wav, speed=kokoro.DEFAULT_SPEED * (1 + rate / 100))
         else:
-            base_voice = base_voice or (BASE_HIGH if (target_f0 or 0) > 165 else BASE_LOW)
+            base_voice = base_voice or (BASE_HIGH if high else BASE_LOW)
             mp3 = tmp / "base.mp3"
             edge_tts(text, base_voice, rate, mp3)
             to_wav(mp3, base_wav, 44100)
         if pitch is None:
             pitch = semitones(target_f0, median_f0([base_wav], 60)) if target_f0 else 0
-        click.echo(f"Speaking as {voice} (pitch {pitch:+d}{', base ' + base_voice if not offline else ', offline'})")
+        click.echo(f"Speaking as {voice} (base {base_voice}, pitch {pitch:+d})")
         rvc_wav = tmp / "voiced.wav"
         index = st["index"]
         run_core("infer", "--input-path", base_wav, "--output-path", rvc_wav, "--pth-path", st["pth"],
@@ -182,6 +195,53 @@ def convert(voice, text, output, from_file, pitch, base_voice, rate, index_rate,
                  "--pitch", pitch, "--export-format", "WAV", quiet=True)
         export(rvc_wav, out)
     click.secho(f"✓ Saved {out}", fg="green")
+
+
+@cli.command()
+@click.argument("name")
+@click.argument("kokoro_voice")
+@click.option("--minutes", default=15, show_default=True, help="How much training audio to generate.")
+@click.option("--text", "text_source", default="alice", show_default=True,
+              help=f"What Kokoro reads: {', '.join(kokoro.CORPUS)} (public-domain books) or a .txt file.")
+@click.option("--epochs", default=100, show_default=True)
+@click.option("--batch", default=8, show_default=True)
+def synth(name, kokoro_voice, minutes, text_source, epochs, batch):
+    """Make a voice NAME from a Kokoro voice, with no recordings needed.
+
+    KOKORO_VOICE is one voice (am_michael) or a mix (am_michael:0.6,bm_george:0.4).
+    Kokoro's voices are synthetic and Apache-licensed, so the results are yours to use.
+    """
+    import soundfile as sf
+
+    name = clean_name(name)
+    mix = kokoro.parse_mix(kokoro_voice)
+    stage = applio_dir() / "assets" / "synth" / name
+    stage.mkdir(parents=True, exist_ok=True)
+    have = sum(duration(w) for w in stage.glob("*.wav")) / 60
+    if have < minutes:
+        click.echo(f"Generating {minutes - have:.0f} min of '{kokoro_voice}' reading '{text_source}'")
+        paras = kokoro.corpus_paragraphs(text_source)
+        chunks, cur = [], ""
+        for para in paras:  # ~1-minute chunks
+            cur = f"{cur} {para}".strip()
+            if len(cur) > 850:
+                chunks.append(cur)
+                cur = ""
+        n = len(list(stage.glob("*.wav")))
+        if n >= len(chunks):
+            raise click.ClickException("Ran out of text; pass a longer --text file.")
+        with click.progressbar(length=int((minutes - have) * 60), label="  speaking") as bar:
+            for i in range(n, len(chunks)):
+                if have >= minutes:
+                    break
+                out = stage / f"{i:04d}.wav"
+                kokoro.speak(chunks[i], kokoro_voice, out.with_suffix(".tmp.wav"))
+                out.with_suffix(".tmp.wav").replace(out)
+                secs = sf.info(str(out)).duration
+                have += secs / 60
+                bar.update(int(secs))
+    write_meta(name, kokoro=mix, text=text_source)
+    make_voice(name, sorted(stage.glob("[0-9]*.wav")), epochs, batch)
 
 
 @cli.command()
@@ -275,15 +335,23 @@ def remove(voices, yes):
 
 
 @cli.command(name="base-voices")
-@click.argument("filter_text", required=False, default="en-")
-def base_voices(filter_text):
-    """List Edge TTS voices usable with `convert --base-voice` (filter, default 'en-')."""
+@click.argument("filter_text", required=False, default="")
+@click.option("--engine", "-e", type=click.Choice(["kokoro", "edge"]), default="kokoro", show_default=True)
+def base_voices(filter_text, engine):
+    """List base voices for `convert --base-voice` and `synth` (optionally filtered)."""
+    if engine == "kokoro":
+        click.echo("Kokoro voice names: first letter = language (a US, b UK, e es, f fr, h hi, i it, j ja, p pt, z zh),")
+        click.echo("second = f female / m male. Mix them like am_adam:0.5,bm_lewis:0.5\n")
+        for v in kokoro.voices():
+            if filter_text.lower() in v:
+                click.echo(v)
+        return
     import asyncio
 
     import edge_tts
 
     for v in sorted(asyncio.run(edge_tts.list_voices()), key=lambda v: v["ShortName"]):
-        if filter_text.lower() in v["ShortName"].lower():
+        if (filter_text or "en-").lower() in v["ShortName"].lower():
             click.echo(f"{v['ShortName']:<32} {v['Gender']}")
 
 
